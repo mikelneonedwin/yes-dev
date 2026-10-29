@@ -11,6 +11,8 @@ import sys
 import tkinter as tk
 from tkinter import font as tkfont
 
+import utils.transport
+import utils.session
 LIMIT_SECONDS = 5.0
 BG = "#1f2430"
 FG = "#e8ecf4"
