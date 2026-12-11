@@ -255,6 +255,7 @@ in the data directory.
 | `cdp_relay.py` | Shared loopback CDP transport, held reuse, client cleanup, and request limits |
 | `relay_windows.py` | Windows relay host, parent identity, status, retry, and owned-child lifecycle |
 | `relay_mac.py` | macOS relay host and early-focus integration |
+| `relay_linux.py` | Standalone Linux relay host for the concurrent transport. Defaults to the Helium profile, see `docs/linux-helium-relay.md` |
 | `early_focus_guard_mac.py`, `focus_protocol.py` | Early-focus helper and single-use request policy |
 | `burst_dialog.py` | The five-second burst prompt. Also its own process. Shared. |
 | `docs/mac/ax_probe.py` | Dumps Chrome's accessibility tree around the dialog |

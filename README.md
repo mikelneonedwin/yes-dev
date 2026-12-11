@@ -163,6 +163,7 @@ focus, and held-connection limits are in the [macOS guide](docs/macos.md).
 ## More documentation
 
 - [Windows guide](docs/windows.md) and [macOS guide](docs/macos.md)
+- [Linux Helium relay](docs/linux-helium-relay.md)
 - [Windows held-connection relay](docs/windows-relay.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Architecture, process layout, and rendering](docs/architecture.md)
