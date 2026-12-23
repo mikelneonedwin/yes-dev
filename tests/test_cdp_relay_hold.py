@@ -43,6 +43,7 @@ class FakeChrome:
         self.auto_attach = {}      # connection number -> browser-level auto-attach on?
         self.refuse = lambda method, params: None   # -> error dict to send instead
         self.ignore = lambda method, params: False  # -> never answer this call
+        self.delay = lambda method, params: 0       # -> answer this many seconds late
 
     async def __call__(self, ws):
         self.connections += 1
@@ -71,6 +72,9 @@ class FakeChrome:
                     continue
                 if self.ignore(method, params):
                     continue
+                delay = self.delay(method, params)
+                if delay:
+                    await asyncio.sleep(delay)
                 if method == "Browser.close":
                     for other in list(self.sockets):
                         await other.close(1011, "browser exited")

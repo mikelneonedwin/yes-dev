@@ -43,14 +43,16 @@ then enable it:
 ```ini
 [Unit]
 Description=Yes Dev concurrent CDP relay for Helium on Linux
+Documentation=file:///path/to/yes-dev/docs/linux-helium-relay.md
 After=default.target
 
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 /path/to/yes-dev/relay_linux.py
 WorkingDirectory=/path/to/yes-dev
-Restart=on-failure
+Restart=always
 RestartSec=2
+TimeoutStopSec=10
 
 [Install]
 WantedBy=default.target
@@ -60,6 +62,50 @@ WantedBy=default.target
 systemctl --user daemon-reload
 systemctl --user enable --now yesdev-helium-relay.service
 ```
+
+## Lock, suspend, and resume
+
+The relay is designed to keep the one approved connection across a suspend.
+It runs in the systemd user manager, and suspend freezes and thaws the
+user session rather than stopping it, so the relay process stays alive.
+Loopback sockets are part of the frozen process state and come back with
+it; this was checked by freezing a private Helium instance and the relay
+and then using the same connection again.
+
+On resume, the relay notices the sleep by comparing the boot clock, which
+keeps counting while asleep, with the monotonic clock, which stops. It then
+pings the shared browser connection. If the connection answers, it is kept
+and logged as having survived. If Helium was restarted, or the connection no
+longer answers, the old connection is retired and the next client opens a
+new one, which can need another Allow click. WebSocket keepalives every
+30 seconds also notice a browser or client that vanished without closing
+its socket.
+
+The status file records `resume_gap` (seconds asleep), `resume_count`, and
+`resume_state` (`kept`, `lost`, `restarted`, `none`, or `error`), and the
+log records each outcome, so a connection lost around a lock or suspend can
+be told apart from one lost because the browser or relay restarted.
+
+Locking the screen does not stop the relay service or close its sockets, so
+the relay does nothing special when the screen locks. If the connection
+disappears while the screen is locked, the log now shows which side ended
+it: a shared browser connection that closed, a client that left, or a
+suspend that the relay noticed on resume. Approval is per browser
+connection, so nothing can keep a connection whose browser side has been
+closed: the relay reconnects, and Helium asks again.
+
+## Concurrent clients
+
+Several agents can share the one approved connection. Each client gets
+its own browser-target session, but tabs are shared, so two agents on
+the same tab wait on each other's page work.
+
+A browser call that never gets an answer, for example on a tab that
+closed or a renderer that stopped responding, is answered with a
+timeout error after 60 seconds instead of counting against the client
+forever. Before this, a client that retried could reach its 256-call
+pending limit and every later call failed with "Too many pending calls
+for this client" until the MCP server reconnected.
 
 ## Route MCP clients through it
 

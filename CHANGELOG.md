@@ -5,6 +5,28 @@ measured - the numbers are from this repo's own runs, not estimates.
 
 ## Unreleased
 
+### Linux: a stuck browser call no longer saturates a relay client
+
+Unanswered CDP calls are now dropped after 60 seconds with an error
+reply to the client, so a client cannot permanently exhaust its
+pending-call budget when a tab closes or a renderer stops answering.
+Previously, heavy concurrent agent use could reach the 256-call limit
+and every later call failed with "Too many pending calls for this
+client" until the MCP server reconnected. A regression test covers
+the recovery.
+
+### Linux: the Helium relay keeps its approved connection across suspend
+
+The Linux relay now notices when the system has slept, using the gap
+between the boot and monotonic clocks, and checks the shared browser
+connection on resume instead of assuming it. A connection that still
+answers is kept; one whose browser restarted or stopped answering is
+retired so the next client reconnects cleanly. WebSocket keepalives
+notice peers that vanished without closing their socket. A client
+cleanup that merely times out on a live connection is retried instead
+of costing the one approved connection. The status file and log record
+the resume outcome and when the browser connection closes.
+
 ## 1.6.2 - 2026-10-29
 
 The concurrent relay now drains buffered startup events without treating a

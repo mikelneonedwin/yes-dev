@@ -61,6 +61,29 @@ def _close_code(code):
     return code if code in _CLOSE_CODES else (1011 if code else 1000)
 
 
+async def probe(connection, timeout):
+    """True only if the peer answers a websocket ping within timeout.
+
+    A ping tests the socket itself, without touching CDP state, so it can be
+    used while a client owns the connection. It is also the only way to tell a
+    connection that is still there from one that looks open but is not: after
+    a suspend, a killed peer or a half-closed socket can leave state OPEN.
+    The whole exchange is bounded, since sending can block on a dead socket.
+    """
+    if connection is None:
+        return False
+
+    async def exchange():
+        pong = await connection.ping()
+        await pong
+
+    try:
+        await asyncio.wait_for(exchange(), timeout)
+        return True
+    except (asyncio.TimeoutError, ConnectionClosed, OSError, RuntimeError):
+        return False
+
+
 def _reset_for(method, params):
     """The browser-level call that undoes one a client made, or None.
 
@@ -109,13 +132,15 @@ def read_endpoint(profile: Path) -> Endpoint:
 
 class Relay:
     def __init__(self, profile, focus, port=9333, status=None, open_timeout=20, max_clients=16,
-                 hold=False):
+                 hold=False, ping_interval=None, ping_timeout=None):
         self.profile = Path(profile)
         self.focus = focus
         self.port = port
         self.status = status or (lambda **_: None)
         self.open_timeout = open_timeout
         self.max_clients = max_clients
+        self.ping_interval = ping_interval
+        self.ping_timeout = ping_timeout
         self.open_lock = asyncio.Lock()
         self.clients = set()
         self.server = None
@@ -168,7 +193,8 @@ class Relay:
                 if read_endpoint(self.profile) != endpoint:
                     raise RuntimeError("Chrome restarted before the connection; reconnect")
                 upstream = await connect(endpoint.url, proxy=None, open_timeout=self.open_timeout,
-                                         close_timeout=1, ping_interval=None, max_size=MAX_MESSAGE,
+                                         close_timeout=1, ping_interval=self.ping_interval,
+                                         ping_timeout=self.ping_timeout, max_size=MAX_MESSAGE,
                                          max_queue=16, compression=None)
                 return upstream, endpoint
 
@@ -293,7 +319,8 @@ class Relay:
         self.server = await serve(self.handle, "127.0.0.1", self.port,
                                   process_request=self.process_request, origins=[None],
                                   max_size=MAX_MESSAGE, max_queue=16, compression=None,
-                                  close_timeout=1, ping_interval=None)
+                                  close_timeout=1, ping_interval=self.ping_interval,
+                                  ping_timeout=self.ping_timeout)
         self.port = self.server.sockets[0].getsockname()[1]
         self.status(state="listening", url=self.address, connections=0, last_error="",
                     hold=self.held is not None, held=False)

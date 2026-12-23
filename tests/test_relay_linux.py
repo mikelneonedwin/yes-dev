@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from relay_linux import HELIUM_PROFILE, STATE_DIR, Status, build_parser
+from relay_linux import HELIUM_PROFILE, STATE_DIR, ResumeGap, Status, build_parser
 
 
 class LinuxRelayDefaults(unittest.TestCase):
@@ -46,6 +46,33 @@ class LinuxRelayStatus(unittest.TestCase):
             self.assertEqual(value["connections"], 2)
             self.assertGreater(value["pid"], 0)
             self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
+
+
+class LinuxResumeGap(unittest.TestCase):
+    """Suspend detection uses clocks tests can drive without sleeping."""
+
+    def reader(self, values):
+        return lambda: values.pop(0)
+
+    def test_a_suspend_is_the_difference_between_the_two_clocks(self):
+        monotonic = self.reader([100.0, 101.0, 102.0])
+        boottime = self.reader([500.0, 561.0, 562.0])
+        gap = ResumeGap(monotonic=monotonic, boottime=boottime)
+        self.assertEqual(gap.check(), 0.0)   # first look only records a baseline
+        self.assertEqual(gap.check(), 60.0)  # 61 boot seconds, 1 running second
+        self.assertEqual(gap.check(), 0.0)
+
+    def test_ordinary_delay_is_not_a_suspend(self):
+        monotonic = self.reader([10.0, 13.0])
+        boottime = self.reader([40.0, 43.0])
+        gap = ResumeGap(monotonic=monotonic, boottime=boottime)
+        gap.check()
+        self.assertEqual(gap.check(), 0.0)
+
+    def test_without_the_boot_clock_it_stays_quiet(self):
+        gap = ResumeGap(monotonic=self.reader([1.0, 100.0]), boottime=lambda: None)
+        self.assertEqual(gap.check(), 0.0)
+        self.assertEqual(gap.check(), 0.0)
 
 
 if __name__ == "__main__":

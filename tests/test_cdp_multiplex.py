@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from test_cdp_relay_hold import HeldRelayFixture
 import test_cdp_relay_hold
+import cdp_multiplex
 from cdp_multiplex import Client, MultiplexRelay
 from websockets.exceptions import ConnectionClosed
 
@@ -198,6 +199,19 @@ class MultiplexTests(HeldRelayFixture):
         self.assertIn("error", reply)
         self.assertIn("result", await self.call(b, "Test.echo"))
 
+    async def test_unanswered_call_is_reaped_so_the_client_recovers(self):
+        a = await self.client()
+        await self.call(a, "Test.echo")
+        self.chrome.ignore = lambda m, p: m == "Test.stall"
+        with patch.object(cdp_multiplex, "PENDING_CALL_TIMEOUT", .2), \
+                patch.object(cdp_multiplex, "PENDING_REAP_INTERVAL", .05):
+            await a.send(json.dumps(dict(id=7, method="Test.stall")))
+            reply = json.loads(await asyncio.wait_for(a.recv(), 3))
+        self.assertEqual(reply["id"], 7)
+        self.assertIn("error", reply)
+        self.assertIn("timed out", reply["error"]["message"])
+        self.assertIn("result", await self.call(a, "Test.echo"))
+
     async def test_disconnect_at_full_global_call_budget_keeps_other_clients(self):
         clients = [await self.client() for _ in range(16)]
         for ws in clients:
@@ -256,6 +270,83 @@ class MultiplexTests(HeldRelayFixture):
             await self.client()
             await started.wait()
             await asyncio.wait_for(self.relay.close(), 2)
+
+    async def test_resume_keeps_a_connection_that_still_answers(self):
+        a = await self.client()
+        await self.call(a, "Test.echo")
+        upstream = self.relay.upstream
+        self.relay.after_resume(60)
+        await self.eventually(lambda: any(s.get("resume_state") == "kept" for s in self.statuses))
+        self.assertIs(self.relay.upstream, upstream)
+        self.assertEqual(self.chrome.connections, 1)
+        self.assertIn("result", await self.call(a, "Test.echo"))
+
+    async def test_resume_retires_a_connection_that_no_longer_answers(self):
+        a = await self.client()
+        await self.call(a, "Test.echo")
+        with patch("cdp_multiplex.probe", new=AsyncMock(return_value=False)):
+            self.relay.after_resume(60)
+            await self.eventually(lambda: self.relay.upstream is None)
+        self.assertTrue(any(s.get("resume_state") == "lost" for s in self.statuses))
+        b = await self.client()
+        self.assertIn("result", await self.call(b, "Test.echo"))
+        self.assertEqual(self.chrome.connections, 2)
+
+    async def test_resume_notices_a_browser_restart(self):
+        a = await self.client()
+        await self.call(a, "Test.echo")
+        self.write_endpoint("/devtools/browser/restarted")
+        self.relay.after_resume(60)
+        await self.eventually(lambda: self.relay.upstream is None)
+        self.assertTrue(any(s.get("resume_state") == "restarted" for s in self.statuses))
+        b = await self.client()
+        self.assertIn("result", await self.call(b, "Test.echo"))
+        self.assertEqual(self.chrome.connections, 2)
+
+    async def test_resume_alone_never_opens_a_browser_connection(self):
+        self.relay.after_resume(60)
+        await self.eventually(lambda: any(s.get("resume_state") == "none" for s in self.statuses))
+        self.assertEqual(self.chrome.connections, 0)
+
+    async def test_cleanup_timeout_retries_on_a_live_connection(self):
+        with patch.object(cdp_multiplex, "CALL_TIMEOUT", .2):
+            a = await self.client()
+            await self.call(a, "Test.echo")
+            seen = []
+            def ignore_first_detach(method, params):
+                if method == "Target.detachFromTarget" and not seen:
+                    seen.append(1)
+                    return True
+                return False
+            self.chrome.ignore = ignore_first_detach
+            await a.close()
+            await self.eventually(lambda: not self.relay.clients)
+        self.assertIsNotNone(self.relay.upstream, "a slow detach cost the approved connection")
+        self.assertEqual(self.chrome.connections, 1)
+        self.assertGreaterEqual(
+            sum(1 for _, method, _ in self.chrome.received if method == "Target.detachFromTarget"), 2)
+        self.assertFalse(self.chrome.live_sessions)
+
+    async def test_late_detach_reply_does_not_cost_the_connection(self):
+        with patch.object(cdp_multiplex, "CALL_TIMEOUT", .2):
+            a = await self.client()
+            await self.call(a, "Test.echo")
+            self.chrome.delay = lambda method, params: .25 if method == "Target.detachFromTarget" else 0
+            await a.close()
+            await self.eventually(lambda: not self.relay.clients, seconds=5)
+        self.assertIsNotNone(self.relay.upstream,
+                             "a detach that succeeded late was treated as a failure")
+        self.assertEqual(self.chrome.connections, 1)
+        self.assertFalse(self.chrome.live_sessions)
+
+    async def test_cleanup_timeout_retires_when_the_connection_is_gone(self):
+        with patch.object(cdp_multiplex, "CALL_TIMEOUT", .2), \
+                patch("cdp_multiplex.probe", new=AsyncMock(return_value=False)):
+            a = await self.client()
+            await self.call(a, "Test.echo")
+            self.chrome.ignore = lambda method, params: method == "Target.detachFromTarget"
+            await a.close()
+            await self.eventually(lambda: self.relay.upstream is None)
 
 
 if __name__ == "__main__":

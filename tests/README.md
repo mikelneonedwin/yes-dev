@@ -15,8 +15,9 @@ python -m unittest discover -s tests -p test_cdp_relay*.py -v
 python -m unittest discover -s tests -p test_relay_linux.py -v
 ```
 
-`test_relay_linux.py` covers the standalone Linux relay entry point defaults
-and status file, and runs under this same discover command on any platform.
+`test_relay_linux.py` covers the standalone Linux relay entry point defaults,
+the suspend detector's clock arithmetic, and the status file, and runs under
+this same discover command on any platform.
 These use temporary data, fake loopback Chrome endpoints, and owned helper
 processes. They cover parent process identity, graceful stop, forced cleanup,
 retry delays, port conflicts, missing dependencies, tray lifecycle gates, and

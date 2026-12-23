@@ -34,6 +34,42 @@ LOGGER = logging.getLogger("yesdev.relay")
 
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "yesdev-helium"
 HELIUM_PROFILE = Path.home() / ".config" / "net.imput.helium"
+PING_INTERVAL = 30.0    # websocket keepalive, so a vanished peer is noticed
+PING_TIMEOUT = 30.0
+RESUME_THRESHOLD = 5.0  # missing seconds that count as a suspend rather than scheduling lag
+
+
+def _boot_seconds():
+    """Seconds since boot including sleep, or None where the clock is absent."""
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError):
+        return None
+
+
+class ResumeGap:
+    """How long the system slept between two checks.
+
+    CLOCK_MONOTONIC stops while the system is suspended and CLOCK_BOOTTIME
+    keeps counting, so the difference between their elapsed times is the
+    suspend time. Neither clock follows the user's wall clock.
+    """
+
+    def __init__(self, *, monotonic=time.monotonic, boottime=_boot_seconds,
+                 threshold=RESUME_THRESHOLD):
+        self.monotonic = monotonic
+        self.boottime = boottime
+        self.threshold = threshold
+        self.last = None
+
+    def check(self):
+        now_monotonic, now_boot = self.monotonic(), self.boottime()
+        previous, self.last = self.last, (now_monotonic, now_boot)
+        if previous is None or now_boot is None or previous[1] is None:
+            return 0.0
+        previous_monotonic, previous_boot = previous
+        gap = (now_boot - previous_boot) - (now_monotonic - previous_monotonic)
+        return gap if gap >= self.threshold else 0.0
 
 
 class Status:
@@ -55,7 +91,8 @@ class Status:
 async def run(args):
     status = Status(args.status_path)
     relay = MultiplexRelay(args.profile, NoFocus(), args.port, status,
-                           open_timeout=args.open_timeout)
+                           open_timeout=args.open_timeout,
+                           ping_interval=PING_INTERVAL, ping_timeout=PING_TIMEOUT)
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -64,9 +101,13 @@ async def run(args):
     try:
         await relay.start()
         LOGGER.info("Listening at %s", relay.address)
+        resume = ResumeGap()
         while not stopping.is_set():
             with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stopping.wait(), 1)
+            gap = resume.check()
+            if gap:
+                relay.after_resume(gap)
     except Exception as exc:
         failure = exc
         status(state="error", last_error=str(exc))
